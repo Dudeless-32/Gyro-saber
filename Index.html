@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>FM Plasma Saber</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      background: #07090f; color: #fff; font-family: system-ui, sans-serif;
+      height: 100dvh; display: flex; flex-direction: column;
+      align-items: center; justify-content: space-between; padding: 20px; overflow: hidden;
+    }
+    .saber-area { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; width: 100%; padding-bottom: 12px; }
+    .blade {
+      width: 22px; height: 0; background: #fff; border-radius: 12px 12px 2px 2px;
+      box-shadow: 0 0 18px #00aaff, 0 0 42px #00aaff, 0 0 75px #00aaff;
+      transition: height 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .blade.on { height: 55dvh; }
+    .hilt { width: 38px; height: 145px; background: linear-gradient(90deg, #3a3f47, #cfd6df 35%, #5b626d 70%, #23272e); border-radius: 4px 4px 8px 8px; }
+    button { padding: 16px 32px; font-size: 1rem; font-weight: 700; border-radius: 999px; border: 1px solid #3c4a6b; background: #1b2232; color: #fff; }
+  </style>
+</head>
+<body>
+  <div class="saber-area">
+    <div id="blade" class="blade"></div>
+    <div class="hilt"></div>
+  </div>
+  <button id="igniteBtn">Ignite Saber</button>
+
+  <script>
+    const blade = document.getElementById('blade');
+    const btn = document.getElementById('igniteBtn');
+    let isOn = false, ctx, carrier, modulator, modGain, formant1, formant2, outGain, lastClash = 0, started = false;
+
+    function makeDistortionCurve(amount) {
+      const n = 44100, curve = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const x = (i * 2) / n - 1;
+        curve[i] = ((3 + amount) * x * 20 * (Math.PI / 180)) / (Math.PI + amount * Math.abs(x));
+      }
+      return curve;
+    }
+
+    function setupAudio() {
+      if (ctx) return;
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+
+      // FM pair simulates projector motor + 60Hz CRT interference
+      carrier = ctx.createOscillator();
+      modulator = ctx.createOscillator();
+      modGain = ctx.createGain();
+
+      carrier.type = 'sawtooth';
+      carrier.frequency.value = 60; // 60Hz mains buzz
+      modulator.type = 'sine';
+      modulator.frequency.value = 120.7; // Harmonic beating
+      modGain.gain.value = 38;
+
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = makeDistortionCurve(45);
+
+      // Dual vocal-like formants give the hollow "throat" of a lightsaber hum
+      formant1 = ctx.createBiquadFilter();
+      formant1.type = 'bandpass';
+      formant1.frequency.value = 145;
+      formant1.Q.value = 4.5;
+
+      formant2 = ctx.createBiquadFilter();
+      formant2.type = 'bandpass';
+      formant2.frequency.value = 340;
+      formant2.Q.value = 3.2;
+
+      outGain = ctx.createGain();
+      outGain.gain.value = 0.0001;
+
+      modulator.connect(modGain);
+      modGain.connect(carrier.frequency);
+      carrier.connect(shaper);
+      shaper.connect(formant1);
+      shaper.connect(formant2);
+      formant1.connect(outGain);
+      formant2.connect(outGain);
+      outGain.connect(ctx.destination);
+
+      carrier.start();
+      modulator.start();
+    }
+
+    function triggerClash() {
+      const now = ctx.currentTime;
+      if (now - lastClash < 0.25) return;
+      lastClash = now;
+
+      const len = ctx.sampleRate * 0.28;
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 1.8);
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2200, now);
+      bp.frequency.exponentialRampToValueAtTime(320, now + 0.26);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.8, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.27);
+
+      src.connect(bp); bp.connect(g); g.connect(ctx.destination);
+      src.start(now);
+      if (navigator.vibrate) navigator.vibrate(70);
+    }
+
+    btn.addEventListener('click', async () => {
+      isOn = !isOn;
+      blade.classList.toggle('on', isOn);
+      btn.textContent = isOn ? 'Retract Saber' : 'Ignite Saber';
+
+      setupAudio();
+      if (ctx.state === 'suspended') await ctx.resume();
+      const now = ctx.currentTime;
+
+      if (isOn) {
+        carrier.frequency.setValueAtTime(35, now);
+        carrier.frequency.exponentialRampToValueAtTime(60, now + 0.22);
+        formant2.frequency.setValueAtTime(950, now);
+        formant2.frequency.exponentialRampToValueAtTime(340, now + 0.25);
+        outGain.gain.setTargetAtTime(0.65, now, 0.04);
+      } else {
+        carrier.frequency.exponentialRampToValueAtTime(28, now + 0.28);
+        outGain.gain.setTargetAtTime(0.0001, now, 0.06);
+      }
+
+      if (!started) {
+        if (typeof DeviceMotionEvent?.requestPermission === 'function') {
+          await DeviceMotionEvent.requestPermission();
+        }
+        window.addEventListener('devicemotion', (e) => {
+          if (!isOn) return;
+          const r = e.rotationRate || {};
+          const a = e.acceleration || {};
+          const spin = Math.hypot(r.alpha || 0, r.beta || 0, r.gamma || 0);
+          const hit = Math.hypot(a.x || 0, a.y || 0, a.z || 0);
+          const s = Math.min(spin / 320, 1);
+          const t = ctx.currentTime;
+
+          // Smooth Doppler shift across carrier + formants
+          carrier.frequency.setTargetAtTime(60 + s * 38, t, 0.035);
+          modulator.frequency.setTargetAtTime(120.7 + s * 76, t, 0.035);
+          modGain.gain.setTargetAtTime(38 + s * 65, t, 0.035);
+          formant1.frequency.setTargetAtTime(145 + s * 140, t, 0.035);
+          formant2.frequency.setTargetAtTime(340 + s * 480, t, 0.035);
+
+          if (hit > 25) triggerClash();
+        });
+        started = true;
+      }
+    });
+  </script>
+</body>
+</html>
